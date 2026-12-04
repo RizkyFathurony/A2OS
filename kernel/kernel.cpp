@@ -11,7 +11,23 @@ static const u8 COLOR_RED    = 0x0C;  // merah terang
 static u8 text_color = COLOR;         // warna teks yang sedang aktif
 
 static int cursor_x = 0;
-static int cursor_y = 0;
+static int cursor_y = 0; // nomor baris logis (tidak dibatasi 25)
+
+// Scrollback terminal: menyimpan 256 baris terakhir beserta atribut warnanya.
+static const int HISTORY_LINES = 256;
+static char terminal_chars[HISTORY_LINES][80];
+static u8 terminal_attrs[HISTORY_LINES][80];
+static int scroll_offset = 0; // 0 = posisi paling bawah
+static int display_start_line = 0;
+
+// Status mouse PS/2 (paket 4 byte untuk roda scroll).
+static bool mouse_available = false;
+static bool mouse_wheel = false;
+static u8 mouse_packet[4];
+static int mouse_packet_index = 0;
+
+// Mutex konsol untuk output dan perubahan tampilan terminal.
+static Mutex console_lock = {0, -1};
 
 // Status keyboard dibuat global agar tetap konsisten di shell dan menu diagnosis.
 static bool shift_down   = false;
@@ -48,80 +64,120 @@ static inline void outl(u16 port, u32 value) {
     asm volatile ("outl %0, %1" : : "a"(value), "Nd"(port));
 }
 
-// Perbarui posisi hardware cursor VGA (mode teks 80x25).
-static void update_cursor() {
-    if (cursor_x < 0) cursor_x = 0;
-    if (cursor_y < 0) cursor_y = 0;
+// Menampilkan bagian buffer yang sedang dipilih ke layar VGA.
+static void render_terminal() {
+    int oldest = cursor_y - (HISTORY_LINES - 1);
+    if (oldest < 0) oldest = 0;
 
-    // cursor_x == 80 adalah keadaan sah ("pindah baris di karakter berikutnya").
-    // Jangan diubah di sini; cukup batasi posisi cursor hardware.
-    int hw_x = (cursor_x > 79) ? 79 : cursor_x;
-    int hw_y = (cursor_y > 24) ? 24 : cursor_y;
+    int max_offset = cursor_y - 24 - oldest;
+    if (max_offset < 0) max_offset = 0;
+    if (scroll_offset > max_offset) scroll_offset = max_offset;
 
-    u16 position = static_cast<u16>(hw_y * 80 + hw_x);
+    display_start_line = cursor_y - 24 - scroll_offset;
+    if (display_start_line < oldest) display_start_line = oldest;
 
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, static_cast<u8>(position & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, static_cast<u8>((position >> 8) & 0xFF));
+    for (int row = 0; row < 25; ++row) {
+        int logical_line = display_start_line + row;
+        for (int col = 0; col < 80; ++col) {
+            if (logical_line >= oldest && logical_line <= cursor_y) {
+                int slot = logical_line % HISTORY_LINES;
+                VGA[row * 80 + col] =
+                    (static_cast<u16>(terminal_attrs[slot][col]) << 8) |
+                    static_cast<u8>(terminal_chars[slot][col]);
+            } else {
+                VGA[row * 80 + col] = (static_cast<u16>(COLOR) << 8) | ' ';
+            }
+        }
+    }
+
+    // Sembunyikan cursor saat pengguna sedang melihat riwayat lama.
+    if (scroll_offset > 0) {
+        outb(0x3D4, 0x0A);
+        outb(0x3D5, 0x20);
+    } else {
+        int hw_x = (cursor_x > 79) ? 79 : cursor_x;
+        int hw_y = cursor_y - display_start_line;
+        if (hw_y < 0) hw_y = 0;
+        if (hw_y > 24) hw_y = 24;
+        u16 position = static_cast<u16>(hw_y * 80 + hw_x);
+        outb(0x3D4, 0x0A);
+        outb(0x3D5, 0x00);
+        outb(0x3D4, 0x0F);
+        outb(0x3D5, static_cast<u8>(position & 0xFF));
+        outb(0x3D4, 0x0E);
+        outb(0x3D5, static_cast<u8>((position >> 8) & 0xFF));
+    }
 }
 
-// Aktifkan cursor dan atur bentuknya agar terlihat.
 static void enable_cursor() {
     outb(0x3D4, 0x0A);
     outb(0x3D5, 0x00);
     outb(0x3D4, 0x0B);
     outb(0x3D5, 0x0F);
-    update_cursor();
+    render_terminal();
 }
 
-static void scroll_screen() {
-    for (int i = 0; i < 24 * 80; ++i)
-        VGA[i] = VGA[i + 80];
+static void update_cursor() { render_terminal(); }
 
-    for (int i = 24 * 80; i < 25 * 80; ++i)
-        VGA[i] = (static_cast<u16>(COLOR) << 8) | ' ';
-
-    cursor_y = 24;
+// Geser tampilan. Positif = ke output lama, negatif = ke output baru.
+static void scroll_terminal(int rows) {
+    mutex_lock(&console_lock);
+    int oldest = cursor_y - (HISTORY_LINES - 1);
+    if (oldest < 0) oldest = 0;
+    int max_offset = cursor_y - 24 - oldest;
+    if (max_offset < 0) max_offset = 0;
+    scroll_offset += rows;
+    if (scroll_offset < 0) scroll_offset = 0;
+    if (scroll_offset > max_offset) scroll_offset = max_offset;
+    render_terminal();
+    mutex_unlock(&console_lock);
 }
 
 static void clear_screen() {
-    for (int i = 0; i < 80 * 25; ++i)
-        VGA[i] = (static_cast<u16>(COLOR) << 8) | ' ';
-
     cursor_x = 0;
     cursor_y = 0;
-    update_cursor();
+    scroll_offset = 0;
+    for (int row = 0; row < HISTORY_LINES; ++row) {
+        for (int col = 0; col < 80; ++col) {
+            terminal_chars[row][col] = ' ';
+            terminal_attrs[row][col] = COLOR;
+        }
+    }
+    render_terminal();
 }
 
 static void put_char(char c) {
+    // Aktivitas mengetik/output baru mengembalikan tampilan ke bagian terbaru.
+    scroll_offset = 0;
     if (c == '\n') {
         cursor_x = 0;
         ++cursor_y;
+        int slot = cursor_y % HISTORY_LINES;
+        for (int col = 0; col < 80; ++col) {
+            terminal_chars[slot][col] = ' ';
+            terminal_attrs[slot][col] = COLOR;
+        }
     } else if (c == '\r') {
         cursor_x = 0;
     } else {
         if (cursor_x >= 80) {
             cursor_x = 0;
             ++cursor_y;
+            int slot = cursor_y % HISTORY_LINES;
+            for (int col = 0; col < 80; ++col) {
+                terminal_chars[slot][col] = ' ';
+                terminal_attrs[slot][col] = COLOR;
+            }
         }
-
-        if (cursor_y >= 25)
-            scroll_screen();
-
-        VGA[cursor_y * 80 + cursor_x] =
-            (static_cast<u16>(text_color) << 8) | static_cast<u8>(c);
+        int slot = cursor_y % HISTORY_LINES;
+        terminal_chars[slot][cursor_x] = c;
+        terminal_attrs[slot][cursor_x] = text_color;
         ++cursor_x;
     }
-
-    if (cursor_y >= 25)
-        scroll_screen();
-
-    update_cursor();
+    render_terminal();
 }
 
 // Mutex konsol: mencegah keluaran beberapa tugas saling tercampur di layar VGA.
-static Mutex console_lock = {0, -1};
 
 static void print(const char* s) {
     mutex_lock(&console_lock);
@@ -140,6 +196,68 @@ static void print_colored(const char* s, u8 color) {
         put_char(*s++);
     text_color = old;
     mutex_unlock(&console_lock);
+}
+
+// Inisialisasi mouse PS/2 dan aktifkan mode roda (ID 3) bila didukung QEMU.
+static void mouse_wait_write() {
+    for (int i = 0; i < 100000; ++i)
+        if ((inb(0x64) & 2) == 0) return;
+}
+
+static void mouse_wait_read() {
+    for (int i = 0; i < 100000; ++i)
+        if (inb(0x64) & 1) return;
+}
+
+static void mouse_write(u8 value) {
+    mouse_wait_write();
+    outb(0x64, 0xD4);
+    mouse_wait_write();
+    outb(0x60, value);
+}
+
+static u8 mouse_read_response() {
+    mouse_wait_read();
+    return inb(0x60);
+}
+
+static void mouse_init() {
+    mouse_wait_write();
+    outb(0x64, 0xA8); // aktifkan port mouse PS/2
+    mouse_write(0xF6); // set default
+    mouse_read_response();
+    mouse_write(0xF3); mouse_read_response();
+    mouse_write(200);  mouse_read_response();
+    mouse_write(0xF3); mouse_read_response();
+    mouse_write(100);  mouse_read_response();
+    mouse_write(0xF3); mouse_read_response();
+    mouse_write(80);   mouse_read_response();
+    mouse_write(0xF2);
+    u8 id = mouse_read_response();
+    mouse_wheel = (id == 3 || id == 4);
+    mouse_write(0xF4); mouse_read_response(); // enable data reporting
+    mouse_available = true;
+}
+
+// Mengambil satu byte paket mouse tanpa mengganggu byte keyboard.
+static bool mouse_poll() {
+    u8 status = inb(0x64);
+    if ((status & 1) == 0 || (status & 0x20) == 0)
+        return false;
+
+    u8 value = inb(0x60);
+    mouse_packet[mouse_packet_index++] = value;
+    int packet_size = mouse_wheel ? 4 : 3;
+    if (mouse_packet_index >= packet_size) {
+        mouse_packet_index = 0;
+        if (mouse_wheel) {
+            int wheel = mouse_packet[3] & 0x0F;
+            if (wheel & 0x08) wheel -= 16;
+            if (wheel > 0) scroll_terminal(3);       // roda ke atas
+            else if (wheel < 0) scroll_terminal(-3); // roda ke bawah
+        }
+    }
+    return true;
 }
 
 // Tingkat kendala hasil diagnosis.
@@ -225,11 +343,26 @@ static void read_line(char* buffer, int max_length) {
     int length = 0;
     buffer[0] = '\0';
 
+    bool extended = false;
     while (true) {
+        if (mouse_available && mouse_poll())
+            continue;
         if ((inb(0x64) & 1) == 0)
+            continue;
+        // Byte dari port auxiliary sudah ditangani mouse_poll().
+        if (inb(0x64) & 0x20)
             continue;
 
         u8 scan = inb(0x60);
+        if (scan == 0xE0) { extended = true; continue; }
+        if (extended) {
+            extended = false;
+            if (scan == 0x49) { scroll_terminal(20); continue; } // PageUp
+            if (scan == 0x51) { scroll_terminal(-20); continue; } // PageDown
+            if (scan == 0x47) { scroll_terminal(1000); continue; } // Home
+            if (scan == 0x4F) { scroll_terminal(-1000); continue; } // End
+            continue;
+        }
 
         if (scan == 0x2A || scan == 0x36) {
             shift_down = true;
@@ -262,6 +395,7 @@ static void read_line(char* buffer, int max_length) {
 
         if (c == '\b') {
             if (length > 0) {
+                scroll_offset = 0;
                 --length;
 
                 if (cursor_x > 0) {
@@ -271,14 +405,51 @@ static void read_line(char* buffer, int max_length) {
                     cursor_x = 79;
                 }
 
-                VGA[cursor_y * 80 + cursor_x] =
-                    (static_cast<u16>(COLOR) << 8) | ' ';
+                int slot = cursor_y % HISTORY_LINES;
+                terminal_chars[slot][cursor_x] = ' ';
+                terminal_attrs[slot][cursor_x] = COLOR;
                 update_cursor();
             }
         } else if (c >= 32 && c <= 126 && length < max_length - 1) {
             buffer[length++] = c;
             put_char(c);
         }
+    }
+}
+
+// Membaca satu tombol tanpa menunggu Enter. Digunakan oleh help pagination.
+// Mengembalikan karakter ASCII dari tombol yang ditekan.
+static char read_key() {
+    while (true) {
+        if (mouse_available && mouse_poll())
+            continue;
+        if ((inb(0x64) & 1) == 0)
+            continue;
+        if (inb(0x64) & 0x20)
+            continue;
+
+        u8 scan = inb(0x60);
+
+        if (scan == 0x2A || scan == 0x36) {
+            shift_down = true;
+            continue;
+        }
+        if (scan == 0xAA || scan == 0xB6) {
+            shift_down = false;
+            continue;
+        }
+        if (scan == 0xE0 || (scan & 0x80))
+            continue;
+        if (scan == 0x3A) {
+            caps_lock = !caps_lock;
+            continue;
+        }
+        if (scan == 0x1C)
+            return '\n';
+
+        char c = scancode_to_ascii(scan, shift_down, caps_lock);
+        if (c >= 32 && c <= 126)
+            return c;
     }
 }
 
@@ -494,6 +665,88 @@ static void vfs_delete() {
     print("File berhasil dihapus.\n\n");
 }
 
+// ---------- Penyimpanan laporan diagnosis (khusus Admin) ----------
+// Laporan dibuat sebagai file milik Admin agar akun User tidak dapat
+// melihat, membaca, mengubah, atau menghapusnya melalui VFS.
+static void append_report_text(char* dst, const char* src) {
+    int len = 0;
+    while (dst[len] && len < FILE_CONTENT_SIZE - 1) ++len;
+    int i = 0;
+    while (src[i] && len < FILE_CONTENT_SIZE - 1) dst[len++] = src[i++];
+    dst[len] = '\0';
+}
+
+static void append_report_number(char* dst, int value) {
+    char digits[12];
+    int n = 0;
+    if (value == 0) digits[n++] = '0';
+    while (value > 0 && n < 11) {
+        digits[n++] = static_cast<char>('0' + value % 10);
+        value /= 10;
+    }
+    while (n > 0) {
+        int len = 0;
+        while (dst[len]) ++len;
+        dst[len] = digits[--n];
+        dst[len + 1] = '\0';
+    }
+}
+
+static void save_diagnosis_report(int device, int category, int yes_count,
+                                  bool answer_three) {
+    int slot = -1;
+    for (int i = 0; i < MAX_FILES; ++i) {
+        if (!ram_files[i].used) { slot = i; break; }
+    }
+    if (slot < 0) {
+        print("Gagal menyimpan: RAMDisk penuh. Admin perlu menghapus file lama.\n\n");
+        return;
+    }
+
+    char name[FILE_NAME_SIZE];
+    int sequence = 1;
+    do {
+        char number[8];
+        int n = sequence;
+        int digits = 0;
+        do { number[digits++] = static_cast<char>('0' + n % 10); n /= 10; } while (n > 0 && digits < 7);
+        name[0] = 'd'; name[1] = 'i'; name[2] = 'a'; name[3] = 'g';
+        name[4] = 'n'; name[5] = 'o'; name[6] = 's'; name[7] = 'i';
+        name[8] = 's';
+        int pos = 9;
+        while (digits > 0) name[pos++] = number[--digits];
+        const char* suffix = ".txt";
+        for (int j = 0; suffix[j]; ++j) name[pos++] = suffix[j];
+        name[pos] = '\0';
+        ++sequence;
+    } while (find_file(name) >= 0 && sequence < 1000000);
+
+    char content[FILE_CONTENT_SIZE];
+    content[0] = '\0';
+    // Format ringkas agar sesuai kapasitas file VFS yang sekarang.
+    const char* device_text = (device == 1) ? "HP" : "Laptop";
+    const char* category_text = category == 1 ? "Baterai/charging" :
+                                category == 2 ? "Layar/input" : "Performa/OS";
+    append_report_text(content, "Perangkat: ");
+    append_report_text(content, device_text);
+    append_report_text(content, " | Masalah: ");
+    append_report_text(content, category_text);
+    append_report_text(content, " | Jawaban YA: ");
+    append_report_number(content, yes_count);
+    append_report_text(content, "/3 | Tingkat: ");
+    Severity level = determine_severity(category, yes_count, answer_three);
+    append_report_text(content, level == BERAT ? "BERAT" : level == SEDANG ? "SEDANG" : "RINGAN");
+
+    ram_files[slot].used = true;
+    ram_files[slot].owner_is_admin = true;
+    copy_string(ram_files[slot].name, name, FILE_NAME_SIZE);
+    copy_string(ram_files[slot].content, content, FILE_CONTENT_SIZE);
+
+    print("Hasil diagnosis tersimpan sebagai ");
+    print(name);
+}
+
+
 static bool login() {
     char username[24];
     char password[24];
@@ -531,35 +784,74 @@ static bool login() {
 }
 
 static void show_help() {
-    print("Perintah yang tersedia:\n");
-    print("  help      - menampilkan daftar perintah\n");
-    print("  about     - informasi tentang A2OS\n");
-    print("  diagnosis - membuka asisten diagnosis\n");
-    print("  threads   - menampilkan daftar thread (alias: ps)\n");
-    print("  spawn     - membuat thread latar belakang (aktif ~10 detik)\n");
-    print("  kill <id> - menghentikan thread dengan id tersebut\n");
-    print("  menu      - kembali ke menu utama\n");
-    print("  sched     - demo penjadwalan Round Robin preemptive\n");
-    print("  race      - demo race condition (tanpa kunci)\n");
-    print("  race lock - demo sinkronisasi dengan mutex\n");
-    print("  prodcons  - demo semaphore (produsen-konsumen)\n");
-    print("  clear     - membersihkan layar\n");
-    print("  echo      - menampilkan teks\n");
-    print("  ls        - melihat daftar file RAMDisk\n");
-    print("  create    - membuat file teks\n");
-    print("  cat       - membaca isi file\n");
-    print("  write     - mengubah isi file\n");
-    print("  rm        - menghapus file\n");
-    print("  whoami    - melihat akun aktif\n");
-    print("  logout    - keluar dari akun\n");
-    print("  mem       - statistik heap kernel (allocator)\n");
-    print("  memmap    - peta blok heap\n");
-    print("  alloc <n> - kmalloc n byte, memberi id\n");
-    print("  free <id> - kfree alokasi dengan id tersebut\n");
-    print("  memtest   - demo fragmentasi dan coalescing\n");
-    print("  mempolicy - first / best (kebijakan alokasi)\n");
-    print("  deadlock  - demo deadlock (juga: check, recover, order)\n");
-    print("  shutdown  - mematikan A2OS \n\n");
+    const int LINES_PER_PAGE = 17;
+    int line_count = 0;
+
+    // Mulai dari layar bersih supaya jumlah baris per halaman konsisten.
+    clear_screen();
+    print_logo();
+    print("             A2OS COMMAND HELP\n\n");
+
+    const char* commands[] = {
+        "  help      - menampilkan daftar perintah",
+        "  about     - informasi tentang A2OS",
+        "  diagnosis - membuka asisten diagnosis",
+        "  threads   - menampilkan daftar thread (alias: ps)",
+        "  spawn     - membuat thread latar belakang (aktif ~10 detik)",
+        "  kill <id> - menghentikan thread dengan id tersebut",
+        "  menu      - kembali ke menu utama",
+        "  sched     - demo penjadwalan Round Robin preemptive",
+        "  race      - demo race condition (tanpa kunci)",
+        "  race lock - demo sinkronisasi dengan mutex",
+        "  prodcons  - demo semaphore (produsen-konsumen)",
+        "  clear     - membersihkan layar",
+        "  echo      - menampilkan teks",
+        "  ls        - melihat daftar file RAMDisk",
+        "  create    - membuat file teks",
+        "  read      - membaca isi file",
+        "  write     - mengubah isi file",
+        "  del       - menghapus file",
+        "  whoami    - melihat akun aktif",
+        "  logout    - keluar dari akun",
+        "  mem       - statistik heap kernel (allocator)",
+        "  memmap    - peta blok heap",
+        "  alloc <n> - kmalloc n byte, memberi id",
+        "  free <id> - kfree alokasi dengan id tersebut",
+        "  memtest   - demo fragmentasi dan coalescing",
+        "  mempolicy - first / best (kebijakan alokasi)",
+        "  deadlock  - demo deadlock (juga: check, recover, order)",
+        "  shutdown  - mematikan A2OS"
+    };
+
+    const int command_count = sizeof(commands) / sizeof(commands[0]);
+
+    for (int i = 0; i < command_count; ++i) {
+        print(commands[i]);
+        print("\n");
+        ++line_count;
+
+        if (line_count == LINES_PER_PAGE && i + 1 < command_count) {
+            print("\n-- More -- Tekan SPACE/ENTER untuk lanjut, Q untuk keluar --");
+            char key;
+            do {
+                key = read_key();
+            } while (key != ' ' && key != '\n' && key != 'q' && key != 'Q');
+
+            if (key == 'q' || key == 'Q') {
+                print("\n\n");
+                return;
+            }
+
+            clear_screen();
+            print_logo();
+            print("          A2OS COMMAND HELP (lanjutan)\n\n");
+            line_count = 0;
+        }
+    }
+
+    print("\nTekan tombol apa saja untuk kembali ke terminal...");
+    read_key();
+    print("\n\n");
 }
 
 // Hanya bekerja jika QEMU dijalankan dengan perangkat isa-debug-exit.
@@ -695,6 +987,10 @@ static void run_diagnosis() {
     }
 
     show_diagnosis_result(device, category, yes_count, answer_three);
+    if (ask_yes_no("Simpan hasil diagnosis?"))
+        save_diagnosis_report(device, category, yes_count, answer_three);
+    else
+        print("Hasil diagnosis tidak disimpan.\n\n");
     print("Tekan Enter untuk kembali ke menu utama...");
     char wait[4];
     read_line(wait, 4);
@@ -1337,11 +1633,11 @@ static void shell() {
             vfs_list();
         } else if (equals(input, "create")) {
             vfs_create();
-        } else if (equals(input, "cat")) {
+        } else if (equals(input, "read")) {
             vfs_read();
         } else if (equals(input, "write")) {
             vfs_write();
-        } else if (equals(input, "rm")) {
+        } else if (equals(input, "del")) {
             vfs_delete();
         } else if (equals(input, "whoami")) {
             print(current_is_admin ? "Akun aktif: ADMIN\n\n" : "Akun aktif: USER\n\n");
@@ -1362,6 +1658,8 @@ static void shell() {
             print(input + 5);
             print("\n\n");
         } else if (equals(input, "shutdown") || equals(input, "exit")) {
+            shutdown_qemu();
+        } else if (equals(input, "sh") || equals(input, "exit")) {
             shutdown_qemu();
         } else if (input[0] == '\0') {
             // Abaikan baris kosong.
@@ -1413,6 +1711,7 @@ extern "C" void kernel_main() {
     // Aktifkan IDT, PIC, PIT, dan penjadwal preemptive (tugas utama = id 0).
     mem_init();            // siapkan heap kernel (kmalloc/kfree)
     sched_init();
+    mouse_init();          // mouse wheel untuk scroll terminal di QEMU
 
     // Login ditampilkan pertama kali setelah kernel siap.
     // Menu utama baru dibuka setelah username dan password valid.
