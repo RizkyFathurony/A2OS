@@ -820,7 +820,7 @@ static void show_help() {
         "  memtest   - demo fragmentasi dan coalescing",
         "  mempolicy - first / best (kebijakan alokasi)",
         "  deadlock  - demo deadlock (juga: check, recover, order)",
-        "  shutdown  - mematikan A2OS"
+        "  sh  - mematikan A2OS"
     };
 
     const int command_count = sizeof(commands) / sizeof(commands[0]);
@@ -1657,8 +1657,6 @@ static void shell() {
                 input[4] == ' ') {
             print(input + 5);
             print("\n\n");
-        } else if (equals(input, "shutdown") || equals(input, "exit")) {
-            shutdown_qemu();
         } else if (equals(input, "sh") || equals(input, "exit")) {
             shutdown_qemu();
         } else if (input[0] == '\0') {
