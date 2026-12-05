@@ -158,11 +158,9 @@ Laporan akhir perlu menjelaskan arsitektur, struktur data, algoritma, proses imp
 
 | Anggota | Tanggung jawab |
 |---|---|
-| [Nama anggota 1] | [Komponen yang dikerjakan] |
-| [Nama anggota 2] | [Komponen yang dikerjakan] |
-| [Nama anggota 3] | [Komponen yang dikerjakan] |
-| [Nama anggota 4] | [Komponen yang dikerjakan] |
+| Muhammad Fauzan Hafizh   | Bootstrapping & CLI Kernel, Pengelolaan Proses & Thread |
+| Anggian Aulia Akbar S    | Penjadwalan CPU Preemptive, Sinkronisasi                |
+| Maelinda Safiraaidah     | Deadlock, Alokator memori dinamis                       |
+| Muhammad Rizky Fathurony | VFS Sederhana, Proteksi & Hak akses                     |
 
-### Dokumentasi penggunaan Generative AI
 
-Cantumkan alat Generative AI yang digunakan, bagian pekerjaan yang dibantu, serta bentuk bantuan atau perubahan yang dilakukan. Pastikan dokumentasi ini sesuai dengan penggunaan sebenarnya oleh kelompok.
