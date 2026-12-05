@@ -7,6 +7,8 @@ static const u8 COLOR = 0x0F;
 static const u8 COLOR_GREEN  = 0x0A;  // hijau terang
 static const u8 COLOR_YELLOW = 0x0E;  // kuning
 static const u8 COLOR_RED    = 0x0C;  // merah terang
+static const u8 COLOR_PURPLE = 0x0D;  // ungu terang
+static const u8 COLOR_CYAN   = 0x0B;  // cyan terang
 
 static u8 text_color = COLOR;         // warna teks yang sedang aktif
 
@@ -300,11 +302,13 @@ static bool equals(const char* a, const char* b) {
 }
 
 static void print_logo() {
-    print("      _    ____   ___  ____  \n");
-    print("     / \\  |___ \\ / _ \\/ ___| \n");
-    print("    / _ \\   __) | | | \\___ \\ \n");
-    print("   / ___ \\ / __/| |_| |___) |\n");
-    print("  /_/   \\_\\_____|\\___/|____/ \n\n");
+    // Logo A2OS bergaya block; glyph dikirim sebagai byte CP437 untuk VGA text mode.
+    print_colored("    \333\333\333\333\333\273 \333\333\333\333\333\333\273  \333\333\333\333\333\333\273 \333\333\333\333\333\333\333\273\n", COLOR_RED);
+    print_colored("   \333\333\311\315\315\333\333\273\310\315\315\315\315\333\333\273\333\333\311\315\315\315\333\333\273\333\333\311\315\315\315\315\274\n", COLOR_RED);
+    print_colored("   \333\333\333\333\333\333\333\272 \333\333\333\333\333\311\274\333\333\272   \333\333\272\333\333\333\333\333\333\333\273\n", COLOR_RED);
+    print_colored("   \333\333\311\315\315\333\333\272\333\333\311\315\315\315\274 \333\333\272   \333\333\272\310\315\315\315\315\333\333\274\n", COLOR_RED);
+    print_colored("   \333\333\272  \333\333\272\333\333\333\333\333\333\333\273\310\333\333\333\333\333\333\311\274\333\333\333\333\333\333\333\272\n", COLOR_RED);
+    print_colored("   \310\315\274  \310\315\274\310\315\315\315\315\315\315\274 \310\315\315\315\315\315\274 \310\315\315\315\315\315\315\274\n", COLOR_RED);
 }
 
 // Peta scancode keyboard PS/2 dengan layout US.
@@ -820,7 +824,7 @@ static void show_help() {
         "  memtest   - demo fragmentasi dan coalescing",
         "  mempolicy - first / best (kebijakan alokasi)",
         "  deadlock  - demo deadlock (juga: check, recover, order)",
-        "  sh  - mematikan A2OS"
+        "  shutdown  - mematikan A2OS"
     };
 
     const int command_count = sizeof(commands) / sizeof(commands[0]);
@@ -1657,6 +1661,8 @@ static void shell() {
                 input[4] == ' ') {
             print(input + 5);
             print("\n\n");
+        } else if (equals(input, "shutdown") || equals(input, "exit")) {
+            shutdown_qemu();
         } else if (equals(input, "sh") || equals(input, "exit")) {
             shutdown_qemu();
         } else if (input[0] == '\0') {
