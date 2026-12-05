@@ -102,7 +102,7 @@ Akun tersebut merupakan akun demonstrasi yang ditanamkan pada source code, bukan
 | `logout` | Keluar dan kembali ke halaman login |
 | `clear` | Membersihkan tampilan terminal |
 | `echo <teks>` | Menampilkan teks |
-| `shutdown` atau `exit` | Mematikan A2OS |
+| `sh` atau `exit` | Mematikan A2OS |
 
 ## Kebutuhan perangkat lunak
 
