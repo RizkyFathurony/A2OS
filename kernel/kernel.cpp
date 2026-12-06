@@ -148,7 +148,8 @@ static void clear_screen() {
     render_terminal();
 }
 
-static void put_char(char c) {
+// Menulis karakter ke buffer terminal TANPA menggambar ulang layar.
+static void put_char_nr(char c) {
     // Aktivitas mengetik/output baru mengembalikan tampilan ke bagian terbaru.
     scroll_offset = 0;
     if (c == '\n') {
@@ -176,6 +177,11 @@ static void put_char(char c) {
         terminal_attrs[slot][cursor_x] = text_color;
         ++cursor_x;
     }
+}
+
+// Satu karakter + gambar ulang (dipakai input keyboard).
+static void put_char(char c) {
+    put_char_nr(c);
     render_terminal();
 }
 
@@ -184,7 +190,8 @@ static void put_char(char c) {
 static void print(const char* s) {
     mutex_lock(&console_lock);
     while (*s)
-        put_char(*s++);
+        put_char_nr(*s++);
+    render_terminal();                  // gambar ulang SEKALI per string, bukan per karakter
     mutex_unlock(&console_lock);
 }
 
@@ -195,8 +202,9 @@ static void print_colored(const char* s, u8 color) {
     u8 old = text_color;
     text_color = color;
     while (*s)
-        put_char(*s++);
+        put_char_nr(*s++);
     text_color = old;
+    render_terminal();
     mutex_unlock(&console_lock);
 }
 
