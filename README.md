@@ -148,7 +148,7 @@ Catat hasil aktual setiap pengujian dan sertakan screenshot atau log pada lapora
 - Akun Admin dan User merupakan akun demonstrasi dengan kredensial tetap pada source code.
 - Diagnosis menggunakan pertanyaan dan aturan yang telah ditentukan sebelumnya, sehingga hasilnya merupakan analisis awal.
 - Proteksi file menggunakan pemeriksaan hak akses pada kernel; implementasi ini bukan pemisahan privilege user mode dan kernel mode.
-- Status thread yang ditampilkan pada source kernel saat ini adalah READY, RUNNING, BLOCKED, dan DEAD. Status New belum ditampilkan sebagai status terpisah.
+- Status thread yang ditampilkan pada source kernel saat ini adalah READY, RUNNING, WAITING, dan TERMINATED. Status New belum ditampilkan sebagai status terpisah.
 
 ## Dokumentasi tugas besar
 
