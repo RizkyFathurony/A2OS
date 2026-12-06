@@ -148,7 +148,8 @@ static void clear_screen() {
     render_terminal();
 }
 
-static void put_char(char c) {
+// Menulis karakter ke buffer terminal TANPA menggambar ulang layar.
+static void put_char_nr(char c) {
     // Aktivitas mengetik/output baru mengembalikan tampilan ke bagian terbaru.
     scroll_offset = 0;
     if (c == '\n') {
@@ -176,6 +177,11 @@ static void put_char(char c) {
         terminal_attrs[slot][cursor_x] = text_color;
         ++cursor_x;
     }
+}
+
+// Satu karakter + gambar ulang (dipakai input keyboard).
+static void put_char(char c) {
+    put_char_nr(c);
     render_terminal();
 }
 
@@ -184,7 +190,8 @@ static void put_char(char c) {
 static void print(const char* s) {
     mutex_lock(&console_lock);
     while (*s)
-        put_char(*s++);
+        put_char_nr(*s++);
+    render_terminal();                  // gambar ulang SEKALI per string, bukan per karakter
     mutex_unlock(&console_lock);
 }
 
@@ -195,8 +202,9 @@ static void print_colored(const char* s, u8 color) {
     u8 old = text_color;
     text_color = color;
     while (*s)
-        put_char(*s++);
+        put_char_nr(*s++);
     text_color = old;
+    render_terminal();
     mutex_unlock(&console_lock);
 }
 
@@ -1039,6 +1047,17 @@ static void busy_wait_ticks(u32 n) {
     while (sched_ticks() - start < n) { }
 }
 
+// Menunggu n tick CPU milik tugas ini sendiri (bukan jam dinding). Selama tugas
+// di-preempt, hitungan tidak bertambah, sehingga total kerja tiap tugas tetap.
+static void busy_cpu_ticks(u32 n) {
+    TaskInfo ti;
+    task_get_info(task_current(), &ti);
+    u32 target = ti.cpu_ticks + n;
+    do {
+        task_get_info(task_current(), &ti);
+    } while (ti.cpu_ticks < target);
+}
+
 static void wait_all_tasks() {
     while (!sched_all_done(1))
         task_yield();
@@ -1047,7 +1066,7 @@ static void wait_all_tasks() {
 // ---- Demo 1: Round Robin ----
 static void rr_body(const char* tag) {
     for (u32 i = 1; i <= 5; ++i) {
-        busy_wait_ticks(20);                       // 200 ms > quantum 50 ms -> pasti di-preempt
+        busy_cpu_ticks(10);                        // 10 tick CPU (100 ms) > quantum 50 ms -> pasti di-preempt
         char line[64];
         char num[12];
         line[0] = '\0';
@@ -1076,17 +1095,31 @@ static const char* state_name(int s) {
 }
 
 static void demo_sched() {
+    // Thread sisa demo lain (spawn, deadlock, dll.) ikut berebut CPU dan membuat
+    // hasil tidak akurat, bahkan wait_all_tasks() bisa tertahan selamanya.
+    if (!sched_all_done(1)) {
+        print("Masih ada thread lain yang aktif/terblokir (lihat `threads`).\n");
+        print("Hentikan dulu dengan `kill <id>` atau `deadlock recover`, lalu jalankan `sched` lagi.\n\n");
+        return;
+    }
+
     print("Round Robin: quantum = 5 tick (50 ms), timer 100 Hz.\n");
     print("Membuat 3 tugas A, B, C...\n");
-    task_create("A", rr_task_a);
-    task_create("B", rr_task_b);
-    task_create("C", rr_task_c);
+    int ids[3];
+    ids[0] = task_create("A", rr_task_a);
+    ids[1] = task_create("B", rr_task_b);
+    ids[2] = task_create("C", rr_task_c);
     wait_all_tasks();
 
+    if (ids[0] < 0 || ids[1] < 0 || ids[2] < 0) {
+        print("Gagal membuat 3 tugas (slot thread penuh). Hasil tidak lengkap.\n\n");
+        return;
+    }
+
     print("\n  Tugas   Status   CPU(tick)  Dijadwalkan\n");
-    for (int id = 0; id < MAX_TASKS; ++id) {
+    for (int n = 0; n < 3; ++n) {          // hanya baris A, B, C (bukan sisa demo lain)
         TaskInfo ti;
-        if (!task_get_info(id, &ti)) continue;
+        if (!task_get_info(ids[n], &ti)) continue;
         char row[64];
         char num[12];
         row[0] = '\0';
