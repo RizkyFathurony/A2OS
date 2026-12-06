@@ -1086,11 +1086,11 @@ static void rr_task_c() { rr_body("C"); }
 
 static const char* state_name(int s) {
     switch (s) {
-        case TASK_READY:   return "READY  ";
+        case TASK_READY:   return "READY";
         case TASK_RUNNING: return "RUNNING";
-        case TASK_BLOCKED: return "BLOCKED";
-        case TASK_DEAD:    return "SELESAI";
-        default:           return "-      ";
+        case TASK_BLOCKED: return "WAITING";
+        case TASK_DEAD:    return "TERMINATED";
+        default:           return "-";
     }
 }
 
@@ -1116,7 +1116,7 @@ static void demo_sched() {
         return;
     }
 
-    print("\n  Tugas   Status   CPU(tick)  Dijadwalkan\n");
+    print("\n  Tugas   Status      CPU(tick)  Dijadwalkan\n");
     for (int n = 0; n < 3; ++n) {          // hanya baris A, B, C (bukan sisa demo lain)
         TaskInfo ti;
         if (!task_get_info(ids[n], &ti)) continue;
@@ -1128,7 +1128,8 @@ static void demo_sched() {
         int len = 0; while (row[len]) ++len;
         while (len < 10) { row[len++] = ' '; row[len] = '\0'; }   // kolom nama selebar 8
         append(row, state_name(ti.state));
-        append(row, "  ");
+        int len3 = 0; while (row[len3]) ++len3;
+        while (len3 < 22) { row[len3++] = ' '; row[len3] = '\0'; }  // kolom status selebar 12
         u32_to_str(ti.cpu_ticks, num); append(row, num);
         int len2 = 0; while (row[len2]) ++len2;
         while (len2 < 33) { row[len2++] = ' '; row[len2] = '\0'; }
@@ -1260,8 +1261,8 @@ static void show_threads() {
     print_uint(QUANTUM_TICKS);
     print(" tick\n\n");
 
-    print("  ID  Nama      Status   CPU (tick)  CPU%  Dijadwalkan\n");
-    print("  --  --------  -------  ----------  ----  -----------\n");
+    print("  ID  Nama      Status      CPU (tick)  CPU%  Dijadwalkan\n");
+    print("  --  --------  ----------  ----------  ----  -----------\n");
 
     int shown = 0;
     for (int id = 0; id < MAX_TASKS; ++id) {
@@ -1275,7 +1276,7 @@ static void show_threads() {
         append_padded(row, "", 2);
         append_uint_padded(row, static_cast<u32>(id), 4);
         append_padded(row, ti.name, 10);
-        append_padded(row, state_name(ti.state), 9);
+        append_padded(row, state_name(ti.state), 12);
         append_uint_padded(row, ti.cpu_ticks, 12);
         append_uint_padded(row, pct, 6);
         append_uint_padded(row, ti.switches, 0);
@@ -1290,7 +1291,7 @@ static void show_threads() {
     print_uint(MAX_TASKS);
     print(" slot. Id 0 = main (shell).\n");
     print("Status: RUNNING = sedang memakai CPU, READY = menunggu giliran,\n");
-    print("        BLOCKED = menunggu mutex/semaphore, SELESAI = sudah berakhir.\n\n");
+    print("        WAITING = menunggu mutex/semaphore, TERMINATED = sudah berakhir.\n\n");
 }
 
 // Thread latar belakang: berputar ~10 detik berdasarkan jam timer lalu selesai.
@@ -1545,7 +1546,7 @@ static void report_deadlock() {
     }
     print("\n");
     print("Tiap thread menunggu mutex yang dipegang thread berikutnya, jadi tidak ada yang bisa maju.\n");
-    print("Jalankan 'threads' untuk melihat status BLOCKED, lalu 'deadlock recover'.\n\n");
+    print("Jalankan 'threads' untuk melihat status WAITING, lalu 'deadlock recover'.\n\n");
 }
 
 // Pemulihan: pilih korban (id terbesar = thread termuda), hentikan, lepas semua mutex-nya.
